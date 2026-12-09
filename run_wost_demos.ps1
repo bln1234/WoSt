@@ -7,7 +7,7 @@ param(
         'sss_dragon',
         'sss_candle',
         'microfluidics',
-        'porous_dye'
+        'porous_dye', 'anymal_maze'
     )]
     [string]$Demo = 'sss_bunny',
     [ValidateSet('gl', 'null')]
@@ -29,7 +29,7 @@ try {
         'sss_dragon'    { $example = 'wost_sss_statue'; $extra = @('--mesh', 'dragon') }
         'sss_candle'    { $example = 'wost_sss_candle' }
         'microfluidics' { $example = 'wost_microfluidics' }
-        'porous_dye'    { $example = 'wost_porous_dye' }
+        'porous_dye', 'anymal_maze'    { $example = 'wost_porous_dye' }
     }
     $runArgs = @('-m', 'newton.examples', $example, '--viewer', $Viewer, '--device', $Device, '--num-frames', "$Frames") + $extra
     & $PythonExe @runArgs
