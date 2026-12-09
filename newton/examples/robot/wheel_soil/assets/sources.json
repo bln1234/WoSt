@@ -1,0 +1,12 @@
+{
+  "data/vehicle/Polaris/Polaris_RigidTire.json": "e4e2b2b59aaffde0c99aea1a5f2d43dd1a8527eaf38e5759fe7a8b28f7f18bd1",
+  "data/vehicle/Polaris/Polaris_Wheel.json": "8c7323a25c5afed6f212cc0ea2728fb19879625005bf5b3ba991f04b44b8f619",
+  "data/vehicle/Polaris/meshes/Polaris_tire.obj": "42f8d9811b7562e06f8db55efad155f4346f02ec9862730413f6b8c708d1aaee",
+  "data/vehicle/Polaris/meshes/Polaris_tire.mtl": "f740cc5226e4876b95a30af3d7fcec2643f44b507e0694b9b4437f75075dbae3",
+  "data/vehicle/Polaris/meshes/Polaris_wheel.obj": "87202edf11d6f050227958b75c9934736f0e5360537c9c479528f27f929a1896",
+  "data/vehicle/Polaris/meshes/Polaris_wheel.mtl": "e8385f8439529574872d9f033c2a4d725bb860adf20bd0b144e605479efbe968",
+  "LICENSE": "b6e0beb8397c9b415dd198e07e3c776765e2db000de22387d174037980ec9cce",
+  "src/chrono_vehicle/terrain/SCMTerrain.cpp": "818989192f5834b019c72a4b16a7f7fa3125d468d77f1c583533385c33c52803",
+  "src/demos/vehicle/test_rigs/demo_VEH_WheelTestRig.cpp": "c7187fb72d945d624573ca84f51c3480ac529cd1f785c83ed422143c9f7f1c4b",
+  "D:\\chrono\\chrono\\src\\chrono_vehicle\\terrain\\gpu\\SCMGpuKernels.hip.cpp": "c69a7d511efc6082b2f42106522d7cb337a93e519558caeab14a3eba52b43e30"
+}
