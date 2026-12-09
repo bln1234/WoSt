@@ -220,7 +220,8 @@ def configure_dark_studio(
     if hasattr(r, "exposure"):
         r.exposure = exposure
     if sun_direction is not None and hasattr(r, "_sun_direction"):
-        r._sun_direction = sun_direction
+        sd = np.asarray(sun_direction, dtype=np.float32)
+        r._sun_direction = sd / max(float(np.linalg.norm(sd)), 1.0e-6)
 
 
 # ---------------------------------------------------------------------------
