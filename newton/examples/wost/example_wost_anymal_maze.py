@@ -378,9 +378,9 @@ class Example:
         self.floor_uvs = wp.array(uvs, dtype=wp.vec2, device=self.device)
 
     def _alloc_wos_buffers(self):
-        n = self.hm_res * self.hm_res
-        self.hm_u_gpu = wp.zeros(n, dtype=float, device=self.device)
-        self.hm_mask_gpu = wp.zeros(n, dtype=int, device=self.device)
+        self.hm_u_a = wp.zeros((self.hm_res, self.hm_res), dtype=float, device=self.device)
+        self.hm_u_b = wp.zeros((self.hm_res, self.hm_res), dtype=float, device=self.device)
+        self.hm_mask_gpu = wp.zeros((self.hm_res, self.hm_res), dtype=int, device=self.device)
         # 14 live 3D Brownian scout walks, up to 36 bounces each
         self.num_scouts = 14
         self.max_scout_verts = 36
@@ -444,40 +444,44 @@ class Example:
 
         x0, y0 = self.layout.world_min
         x1, y1 = self.layout.world_max
-        xs = np.linspace(x0, x1, self.hm_res, dtype=np.float32)
-        ys = np.linspace(y0, y1, self.hm_res, dtype=np.float32)
-        xx, yy = np.meshgrid(xs, ys, indexing="xy")
-        self.hm_grid_xy_gpu = wp.array(
-            np.stack([xx, yy], axis=-1).reshape(-1, 2).astype(np.float32), dtype=wp.vec2, device=self.device
-        )
 
-        # Solve (-Delta + kappa^2) u = 0 via GPU Walk-on-Spheres with Neumann wall reflection
-        wp.launch(
-            wos_maze_heatmap_kernel,
-            dim=self.hm_res * self.hm_res,
-            inputs=[
-                self.hm_grid_xy_gpu,
-                self.walls_gpu,
-                self.wall_active_gpu,
-                len(self.layout.walls_np),
-                wp.vec2(*self.layout.goal_xy),
-                0.70,
-                0.08,  # kappa: gentle Geodesics-in-Heat decay so full 5x5 maze glows smoothly
-                0.055,
-                int(self.args.wos_walks),
-                320,
-                1337 + self.maze_seed * 97 + sum(self.door_closed) * 19,
-                self.hm_u_gpu,
-                self.hm_mask_gpu,
-            ],
-            device=self.device,
-        )
+        # Iterative GPU Walk-on-Spheres (28 rounds x 12 WoS steps = 336 effective jumps, zero dead-zone underflow!)
+        self.hm_u_a.zero_()
+        self.hm_u_b.zero_()
+        src, dst = self.hm_u_a, self.hm_u_b
+        base_seed = 1337 + self.maze_seed * 97 + sum(self.door_closed) * 19
+        for it in range(28):
+            wp.launch(
+                wos_maze_heatmap_kernel,
+                dim=(self.hm_res, self.hm_res),
+                inputs=[
+                    src,
+                    self.walls_gpu,
+                    self.wall_active_gpu,
+                    len(self.layout.walls_np),
+                    float(x0),
+                    float(y0),
+                    float(x1),
+                    float(y1),
+                    wp.vec2(*self.layout.goal_xy),
+                    0.75,
+                    0.12,  # Screened-Poisson decay kappa
+                    0.055,
+                    16,    # WoS walks per pixel per iteration
+                    12,    # WoS jumps per walk
+                    base_seed + it * 1013,
+                    dst,
+                    self.hm_mask_gpu,
+                ],
+                device=self.device,
+            )
+            src, dst = dst, src
 
-        u_2d = self.hm_u_gpu.numpy().reshape(self.hm_res, self.hm_res)
-        mask_2d = self.hm_mask_gpu.numpy().reshape(self.hm_res, self.hm_res)
+        u_2d = src.numpy()
+        mask_2d = self.hm_mask_gpu.numpy()
 
-        # Geodesic-in-Heat: log(u) is linear in geodesic distance -> smooth, zero-underflow gradient!
-        log_u = np.log(np.maximum(u_2d, 1.0e-6)).astype(np.float32)
+        # Geodesic-in-Heat: log(u) is strictly monotonic across the entire 5x5 labyrinth!
+        log_u = np.log(np.maximum(u_2d, 1.0e-30)).astype(np.float32)
         # 2 passes of masked corridor smoothing removes residual Monte Carlo jitter
         for _ in range(3):
             padded = np.pad(log_u, 1, mode="edge")

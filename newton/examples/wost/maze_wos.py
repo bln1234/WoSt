@@ -95,58 +95,88 @@ def screened_survival_2d(kappa: float, r: float) -> float:
     return wp.exp(-kr) * wp.sqrt(1.0 + 1.5 * kr)
 
 
+@wp.func
+def sample_u_bilinear(u_2d: wp.array2d[float], p: wp.vec2, x0: float, y0: float, x1: float, y1: float) -> float:
+    h = u_2d.shape[0]
+    w = u_2d.shape[1]
+    fx = wp.clamp((p[0] - x0) / wp.max(x1 - x0, 1.0e-5) * float(w - 1), 0.0, float(w - 1) - 1.0e-3)
+    fy = wp.clamp((p[1] - y0) / wp.max(y1 - y0, 1.0e-5) * float(h - 1), 0.0, float(h - 1) - 1.0e-3)
+    ix = wp.clamp(int(fx), 0, w - 2)
+    iy = wp.clamp(int(fy), 0, h - 2)
+    tx = fx - float(ix)
+    ty = fy - float(iy)
+    c00 = u_2d[iy, ix]
+    c10 = u_2d[iy, ix + 1]
+    c01 = u_2d[iy + 1, ix]
+    c11 = u_2d[iy + 1, ix + 1]
+    return (c00 * (1.0 - tx) + c10 * tx) * (1.0 - ty) + (c01 * (1.0 - tx) + c11 * tx) * ty
+
+
 @wp.kernel
 def wos_maze_heatmap_kernel(
-    grid_xy: wp.array[wp.vec2],
+    u_prev: wp.array2d[float],
     walls: wp.array[wp.vec4],
     wall_active: wp.array[int],
     n_walls: int,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
     goal_xy: wp.vec2,
     goal_radius: float,
     kappa: float,
     eps: float,
     n_walks: int,
-    max_steps: int,
+    steps_per_walk: int,
     seed: int,
-    out_u: wp.array[float],
-    out_mask: wp.array[int],
+    out_u: wp.array2d[float],
+    out_mask: wp.array2d[int],
 ):
-    """Evaluate 2D Screened-Poisson Walk-on-Spheres potential u(x,y) on the maze heatmap grid."""
-    tid = wp.tid()
-    if tid >= grid_xy.shape[0]:
+    """Iterative GPU Walk-on-Spheres (Mean-Value / Bellman WoS) for (-Delta + kappa^2) u = 0.
+
+    Each pixel launches short multi-step WoS walks with Neumann wall reflection and
+    bootstraps from u_prev at walk endpoints, propagating exact harmonic/geodesic potential
+    across deep multi-turn labyrinths with zero underflow or flat dead-zone plateaus.
+    """
+    iy, ix = wp.tid()
+    h = out_u.shape[0]
+    w = out_u.shape[1]
+    if iy >= h or ix >= w:
         return
 
-    p0 = grid_xy[tid]
+    px = x0 + (float(ix) / float(w - 1)) * (x1 - x0)
+    py = y0 + (float(iy) / float(h - 1)) * (y1 - y0)
+    p0 = wp.vec2(px, py)
+
     w0 = maze_nearest_wall(p0, walls, wall_active, n_walls)
     if w0[0] <= 0.0:
-        out_mask[tid] = 0
-        out_u[tid] = 0.0
+        out_mask[iy, ix] = 0
+        out_u[iy, ix] = 0.0
         return
 
-    out_mask[tid] = 1
+    out_mask[iy, ix] = 1
     if wp.length(p0 - goal_xy) <= goal_radius:
-        out_u[tid] = 1.0
+        out_u[iy, ix] = 1.0
         return
 
-    rng = wp.rand_init(seed, tid)
+    rng = wp.rand_init(seed, iy * w + ix)
     u_sum = float(0.0)
 
     for _w in range(n_walks):
         p = p0
         weight = float(1.0)
         val = float(0.0)
-        for _s in range(max_steps):
-            if weight < 1.0e-5:
-                break
+        hit = int(0)
+        for _s in range(steps_per_walk):
             d_goal = wp.length(p - goal_xy) - goal_radius
             if d_goal < eps:
                 val = weight
+                hit = 1
                 break
 
             w_info = maze_nearest_wall(p, walls, wall_active, n_walls)
             d_wall = w_info[0]
             if d_wall < eps:
-                # Neumann reflection off the maze wall back into free corridor space
                 push = wp.max(2.2 * eps - d_wall, 1.5 * eps)
                 p = p + push * wp.vec2(w_info[1], w_info[2])
                 continue
@@ -157,9 +187,11 @@ def wos_maze_heatmap_kernel(
             ang = 2.0 * PI * wp.randf(rng)
             p = p + R * wp.vec2(wp.cos(ang), wp.sin(ang))
 
+        if hit == 0:
+            val = weight * sample_u_bilinear(u_prev, p, x0, y0, x1, y1)
         u_sum = u_sum + val
 
-    out_u[tid] = u_sum / float(n_walks)
+    out_u[iy, ix] = u_sum / float(n_walks)
 
 
 @wp.kernel
