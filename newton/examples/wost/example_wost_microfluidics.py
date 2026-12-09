@@ -34,6 +34,7 @@ from newton.examples.wost.wost_core import (
     colormap_dye_blue_yellow,
     compute_vertex_normals,
     configure_dark_studio,
+    log_textured_mesh,
 )
 
 
@@ -532,14 +533,16 @@ class Example:
             )
             self.static_logged = True
 
-        self.viewer.log_mesh(
+        log_textured_mesh(
+            self.viewer,
             "/microfluidics/fluid_channel",
             self.fluid_pts,
             self.fluid_idx,
             normals=self.fluid_nrm,
             uvs=self.fluid_uvs,
             texture=self.fluid_tex,
-            roughness=0.15,
+            color=(1.0, 1.0, 1.0),
+            roughness=0.18,
             metallic=0.0,
         )
 

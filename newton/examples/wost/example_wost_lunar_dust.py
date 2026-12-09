@@ -38,6 +38,7 @@ from newton.examples.robot.wheel_soil.rover_asset import load_rover
 from newton.examples.wost.wost_core import (
     colormap_electric,
     configure_dark_studio,
+    log_textured_mesh,
     wos_exterior_potential_and_field_kernel,
 )
 
@@ -138,17 +139,17 @@ def step_charged_dust_kernel(
         rad = 0.35 + 2.35 * wp.sqrt(wp.randf(rng))
         p = wp.vec3(rad * wp.cos(angle), rad * wp.sin(angle), ground_z + 0.03 + 0.06 * wp.randf(rng))
         # Subtle upward electrostatic lofting kick (photoelectric dust fountain)
-        v = wp.vec3((wp.randf(rng) - 0.5) * 0.18, (wp.randf(rng) - 0.5) * 0.18, 0.25 + 0.55 * wp.randf(rng))
+        v = wp.vec3((wp.randf(rng) - 0.5) * 0.25, (wp.randf(rng) - 0.5) * 0.25, 0.65 + 1.05 * wp.randf(rng))
 
     pos[i] = p
     vel[i] = v
 
-    # Color by local electric field strength (dusty gray-amber -> bright electric cyan/gold)
-    emag = wp.clamp(wp.length(efield) / 35.0, 0.0, 1.0)
+        # Color by local electric field strength (warm lunar dust -> bright electric cyan/gold)
+    emag = wp.clamp(wp.length(efield) / 22.0, 0.0, 1.0)
     colors[i] = wp.vec3(
-        0.55 + 0.45 * emag,
-        0.52 + 0.38 * emag,
-        0.48 + 0.52 * (1.0 - 0.3 * emag) * emag + 0.25 * (1.0 - emag),
+        0.35 + 0.65 * emag,
+        0.55 + 0.40 * emag,
+        0.75 + 0.25 * (1.0 - emag),
     )
 
 
@@ -178,9 +179,7 @@ class Example:
         self.ground_voltage = float(self.args.ground_voltage)
         self.debye_length = float(self.args.debye_length)
         self.charge_scale = 0.085
-        self.show_slice = True
         self.show_field_lines = True
-        self.slice_y = 0.0
         self.frame = 0
         self.last_fps = 60.0
         self.last_wos_ms = 0.0
@@ -285,13 +284,10 @@ class Example:
         self.grid_efield_gpu = wp.empty(len(self.grid_pts_np), dtype=wp.vec3, device=self.device)
         self.grid_efield_3d_gpu = wp.empty(self.grid_res, dtype=wp.vec3, device=self.device)
 
-        # 4. Interactive 2D Sheath Slice Mesh (64x48 quad mesh with dynamic texture)
-        self._build_slice_mesh()
-
-        # 5. Solve initial electrostatic sheath via GPU WoS & build 3D electric field lines
+        # 4. Solve initial electrostatic sheath via GPU WoS & build 3D electric field lines
         self.solve_wos_sheath()
 
-        # 6. Initialize 4,000 charged lunar dust grains
+        # 5. Initialize 4,000 charged lunar dust grains
         self.num_dust = int(self.args.num_dust)
         self._init_dust_particles()
 
@@ -417,7 +413,7 @@ class Example:
         self.dust_charge = wp.array(charge, dtype=float, device=self.device)
         self.dust_stuck = wp.array(stuck, dtype=int, device=self.device)
         self.dust_colors = wp.array(colors, dtype=wp.vec3, device=self.device)
-        self.dust_radii = wp.full(self.num_dust, 0.016, dtype=float, device=self.device)
+        self.dust_radii = wp.full(self.num_dust, 0.011, dtype=float, device=self.device)
 
     def solve_wos_sheath(self):
         """Run GPU Exterior Screened-Poisson Walk-on-Spheres to solve phi and E = -grad(phi)."""
@@ -453,7 +449,6 @@ class Example:
         self.ef_grid_np = ef_np
         self.grid_efield_3d_gpu = wp.array(ef_np, dtype=wp.vec3, device=self.device)
 
-        self._update_slice_texture()
         self._trace_field_lines()
         self.last_wos_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -560,25 +555,27 @@ class Example:
         self.viewer.begin_frame(self.frame / 60.0)
 
         if not self.static_logged:
-            self.viewer.log_mesh(
+            log_textured_mesh(
+                self.viewer,
                 "/lunar_env/terrain",
                 self.terrain_points,
                 self.terrain_indices,
                 normals=self.terrain_normals,
                 uvs=self.terrain_uvs,
                 texture=self.terrain_tex,
-                color=(0.72, 0.72, 0.74),
+                color=(0.78, 0.78, 0.80),
                 roughness=0.95,
                 metallic=0.0,
             )
-            self.viewer.log_mesh(
+            log_textured_mesh(
+                self.viewer,
                 "/lunar_env/earth",
                 self.earth_points,
                 self.earth_indices,
                 normals=self.earth_normals,
                 uvs=self.earth_uvs,
                 texture=self.earth_tex,
-                color=(0.95, 0.96, 1.0),
+                color=(1.0, 1.0, 1.0),
                 roughness=0.85,
                 metallic=0.0,
             )
@@ -593,20 +590,6 @@ class Example:
                     metallic=0.65 if p["is_high_v"] else 0.35,
                 )
             self.static_logged = True
-
-        # Interactive sheath slice plane
-        self.viewer.log_mesh(
-            "/electrostatics/sheath_slice",
-            self.slice_points_gpu,
-            self.slice_indices_gpu,
-            normals=self.slice_normals_gpu,
-            uvs=self.slice_uvs_gpu,
-            texture=self.slice_tex,
-            hidden=not self.show_slice,
-            backface_culling=False,
-            roughness=1.0,
-            metallic=0.0,
-        )
 
         # 3D electric field lines
         if self.line_starts is not None:
@@ -643,14 +626,7 @@ class Example:
                 self.solve_wos_sheath()
 
             _, self.charge_scale = ui.slider_float("Dust Charge q/m Scale", self.charge_scale, 0.01, 0.25)
-
-            changed_s, new_sy = ui.slider_float("Sheath Slice Y [m]", self.slice_y, -2.2, 2.2)
-            if changed_s:
-                self.slice_y = new_sy
-                self._update_slice_texture()
-
-            _, self.show_slice = ui.checkbox("Show Potential Sheath Slice", self.show_slice)
-            _, self.show_field_lines = ui.checkbox("Show 3D E-Field Lines", self.show_field_lines)
+            _, self.show_field_lines = ui.checkbox("Show 3D WoS E-Field Lines", self.show_field_lines)
 
             if ui.button("Release Fresh Dust Cloud"):
                 self._init_dust_particles()

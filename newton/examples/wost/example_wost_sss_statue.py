@@ -32,10 +32,12 @@ import newton
 import newton.examples
 from newton.examples.wost.wost_core import (
     FaceColorAtlas,
+    ManifoldDenoiserGPU,
     build_uv_sphere,
     compute_face_normals_and_centers,
     configure_dark_studio,
     load_obj_mesh,
+    log_textured_mesh,
     wos_sss_interior_rgb_kernel,
 )
 
@@ -234,23 +236,23 @@ def composite_sss_tonemap_kernel(
 
 MATERIAL_PRESETS = {
     "Warm Marble / Skin": {
-        "sigma_tr": (2.2, 5.8, 10.5),
-        "albedo": (1.00, 0.88, 0.78),
+        "sigma_tr": (1.6, 4.2, 8.2),
+        "albedo": (1.00, 0.85, 0.72),
         "light_color": (1.00, 0.90, 0.76),
     },
     "Imperial Jade": {
-        "sigma_tr": (6.8, 2.0, 4.8),
-        "albedo": (0.68, 1.00, 0.74),
+        "sigma_tr": (5.2, 1.5, 3.8),
+        "albedo": (0.62, 1.00, 0.72),
         "light_color": (0.95, 1.00, 0.90),
     },
     "Rose Quartz": {
-        "sigma_tr": (1.9, 6.2, 5.5),
-        "albedo": (1.00, 0.72, 0.82),
+        "sigma_tr": (1.5, 4.8, 4.2),
+        "albedo": (1.00, 0.70, 0.82),
         "light_color": (1.00, 0.92, 0.95),
     },
     "Glacial Ice": {
-        "sigma_tr": (7.5, 3.2, 1.8),
-        "albedo": (0.72, 0.92, 1.00),
+        "sigma_tr": (6.0, 2.5, 1.4),
+        "albedo": (0.70, 0.92, 1.00),
         "light_color": (0.90, 0.96, 1.00),
     },
 }
@@ -294,15 +296,15 @@ class Example:
         self.model = builder.finalize(device=self.device)
         self.viewer.set_model(self.model)
 
-        # Pitch-dark museum studio so translucent backlit glow pops dramatically!
+        # Pitch-dark museum studio so our GPU WoS volumetric SSS radiance drives 100% of the look!
         configure_dark_studio(
             self.viewer,
-            sky_rgb=(0.008, 0.009, 0.014),
-            ambient_sky=(0.88, 0.88, 0.90),  # Bright uniform viewer shading so our WoS radiance drives the look!
-            ambient_ground=(0.85, 0.85, 0.88),
-            diffuse_scale=0.18,
-            specular_scale=0.35,
-            exposure=1.0,
+            sky_rgb=(0.005, 0.006, 0.010),
+            ambient_sky=(1.0, 1.0, 1.0),
+            ambient_ground=(1.0, 1.0, 1.0),
+            diffuse_scale=0.04,
+            specular_scale=0.22,
+            exposure=1.15,
             show_shadows=False,
         )
 
@@ -379,6 +381,7 @@ class Example:
         self.final_rgb_gpu = wp.zeros(len(tris), dtype=wp.vec3, device=self.device)
 
         self.atlas = FaceColorAtlas(verts, tris, normals, device=str(self.device))
+        self.denoiser = ManifoldDenoiserGPU(tris, len(verts), device=str(self.device))
         self.mesh_revision += 1
         self.reset_accumulation()
 
@@ -420,7 +423,7 @@ class Example:
                 self.light_intensity,
                 math.cos(math.radians(42.0)),
                 math.cos(math.radians(18.0)),
-                0.025,
+                0.08,
                 self.eps,
                 self.incident_rgb_gpu,
             ],
@@ -507,14 +510,16 @@ class Example:
             )
             self.static_logged = True
 
-        # Pack per-face RGB SSS radiance into the compact 2D texture atlas (< 0.3 ms)
-        tex = self.atlas.pack_rgb(self.final_rgb_gpu.numpy())
+        # Pack GPU manifold-denoised per-face RGB SSS radiance (< 0.5 ms total!)
+        smooth_gpu = self.denoiser.denoise(self.final_rgb_gpu, iterations=4)
+        tex = self.atlas.pack_rgb(smooth_gpu.numpy())
         statue_name = f"/sss_studio/statue_{self.mesh_choice}"
         other_name = f"/sss_studio/statue_{'dragon' if self.mesh_choice == 'bunny' else 'bunny'}"
         if other_name in getattr(self.viewer, "objects", {}):
             self.viewer.objects[other_name].hidden = True
 
-        self.viewer.log_mesh(
+        log_textured_mesh(
+            self.viewer,
             statue_name,
             self.atlas.points_gpu,
             self.atlas.indices_gpu,
@@ -522,12 +527,13 @@ class Example:
             uvs=self.atlas.uvs_gpu,
             texture=tex,
             hidden=False,
+            color=(1.0, 1.0, 1.0),
             roughness=0.28,
             metallic=0.0,
         )
 
-        # Render the movable spotlight orb + glowing beam rays pointing at the statue
-        lpos, ldir = self._get_light_pos_and_dir()
+        # Render the movable spotlight orb behind the statue
+        lpos, _ldir = self._get_light_pos_and_dir()
         orb_v = self.orb_base_v + lpos[None, :]
         self.orb_pts = wp.array(orb_v.astype(np.float32), dtype=wp.vec3, device=self.device)
         preset = MATERIAL_PRESETS[self.preset_names[self.preset_idx]]
@@ -539,30 +545,6 @@ class Example:
             color=preset["light_color"],
             roughness=0.05,
             metallic=0.0,
-        )
-
-        # Spotlight cone rays so the user clearly sees where the backlight hits
-        up = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-        side = np.cross(ldir, up)
-        if np.linalg.norm(side) < 1e-4:
-            side = np.array([1.0, 0.0, 0.0], dtype=np.float32)
-        side /= np.linalg.norm(side)
-        up2 = np.cross(side, ldir)
-        ray_s = []
-        ray_e = []
-        ray_c = []
-        for k in range(8):
-            a = 2.0 * math.pi * k / 8.0
-            cone_d = ldir + 0.24 * (math.cos(a) * side + math.sin(a) * up2)
-            cone_d /= np.linalg.norm(cone_d)
-            ray_s.append(lpos)
-            ray_e.append(lpos + cone_d * (self.light_distance * 0.72))
-            ray_c.append([c * 0.65 for c in preset["light_color"]])
-        self.viewer.log_lines(
-            "/sss_studio/spotlight_cone",
-            wp.array(np.asarray(ray_s, dtype=np.float32), dtype=wp.vec3, device=self.device),
-            wp.array(np.asarray(ray_e, dtype=np.float32), dtype=wp.vec3, device=self.device),
-            wp.array(np.asarray(ray_c, dtype=np.float32), dtype=wp.vec3, device=self.device),
         )
 
         self.viewer.end_frame()

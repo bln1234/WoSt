@@ -33,6 +33,7 @@ from newton.examples.wost.wost_core import (
     colormap_dye_red_blue,
     compute_vertex_normals,
     configure_dark_studio,
+    log_textured_mesh,
     sample_unit_sphere,
 )
 
@@ -491,7 +492,8 @@ class Example:
             hidden=not self.show_beads,
         )
 
-        self.viewer.log_mesh(
+        log_textured_mesh(
+            self.viewer,
             "/porous/dye_slice",
             self.slice_pts,
             self.slice_idx,
@@ -499,7 +501,8 @@ class Example:
             uvs=self.slice_uvs,
             texture=self.slice_tex,
             backface_culling=False,
-            roughness=0.20,
+            color=(1.0, 1.0, 1.0),
+            roughness=0.22,
             metallic=0.0,
         )
 

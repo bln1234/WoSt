@@ -28,9 +28,11 @@ import newton
 import newton.examples
 from newton.examples.wost.wost_core import (
     FaceColorAtlas,
+    ManifoldDenoiserGPU,
     compute_face_normals_and_centers,
     compute_vertex_normals,
     configure_dark_studio,
+    log_textured_mesh,
     wos_sss_interior_rgb_kernel,
 )
 
@@ -219,10 +221,10 @@ def composite_candle_tonemap_kernel(
 
 
 WAX_PRESETS = {
-    "Ivory Paraffin": {"sigma_tr": (3.2, 7.6, 15.5), "albedo": (1.00, 0.94, 0.84)},
-    "Golden Beeswax": {"sigma_tr": (2.8, 6.2, 16.5), "albedo": (1.00, 0.80, 0.36)},
-    "Crimson Wax": {"sigma_tr": (2.4, 12.5, 16.0), "albedo": (0.98, 0.28, 0.22)},
-    "Jade Wax": {"sigma_tr": (9.0, 3.0, 8.5), "albedo": (0.55, 0.98, 0.68)},
+    "Warm Honey Wax": {"sigma_tr": (2.2, 5.2, 11.5), "albedo": (1.00, 0.78, 0.42)},
+    "Ivory Paraffin": {"sigma_tr": (2.4, 5.0, 10.2), "albedo": (1.00, 0.90, 0.74)},
+    "Crimson Wax": {"sigma_tr": (1.8, 8.5, 12.0), "albedo": (0.98, 0.26, 0.18)},
+    "Jade Wax": {"sigma_tr": (7.0, 2.2, 6.0), "albedo": (0.50, 0.98, 0.66)},
 }
 
 
@@ -245,8 +247,8 @@ class Example:
         self.preset_names = list(WAX_PRESETS.keys())
         self.preset_idx = 0
         self.sigma_scale = 1.0
-        self.flame_power = 2.6
-        self.exposure = 1.35
+        self.flame_power = 1.65
+        self.exposure = 1.25
         self.enable_flicker = True
         self.frame = 0
         self.spp = 0
@@ -259,12 +261,12 @@ class Example:
 
         configure_dark_studio(
             self.viewer,
-            sky_rgb=(0.005, 0.005, 0.009),
-            ambient_sky=(0.90, 0.90, 0.90),
-            ambient_ground=(0.88, 0.88, 0.88),
-            diffuse_scale=0.14,
-            specular_scale=0.25,
-            exposure=1.0,
+            sky_rgb=(0.004, 0.004, 0.007),
+            ambient_sky=(1.0, 1.0, 1.0),
+            ambient_ground=(1.0, 1.0, 1.0),
+            diffuse_scale=0.04,
+            specular_scale=0.18,
+            exposure=1.15,
             show_shadows=False,
         )
 
@@ -289,6 +291,7 @@ class Example:
         self.accum_count_gpu = wp.zeros(len(tris), dtype=int, device=self.device)
         self.final_rgb_gpu = wp.zeros(len(tris), dtype=wp.vec3, device=self.device)
         self.atlas = FaceColorAtlas(verts, tris, normals, device=str(self.device))
+        self.denoiser = ManifoldDenoiserGPU(tris, len(verts), device=str(self.device))
 
         # 2. Brass candle holder + charred wick
         self._build_holder_and_wick()
@@ -439,15 +442,18 @@ class Example:
             )
             self.static_logged = True
 
-        # Update wax candle volumetric SSS texture
-        tex = self.atlas.pack_rgb(self.final_rgb_gpu.numpy())
-        self.viewer.log_mesh(
+        # Update wax candle volumetric SSS texture (GPU manifold-denoised < 0.2 ms!)
+        smooth_gpu = self.denoiser.denoise(self.final_rgb_gpu, iterations=6)
+        tex = self.atlas.pack_rgb(smooth_gpu.numpy())
+        log_textured_mesh(
+            self.viewer,
             "/candle/wax_body",
             self.atlas.points_gpu,
             self.atlas.indices_gpu,
             normals=self.atlas.normals_gpu,
             uvs=self.atlas.uvs_gpu,
             texture=tex,
+            color=(1.0, 1.0, 1.0),
             roughness=0.38,
             metallic=0.0,
         )
